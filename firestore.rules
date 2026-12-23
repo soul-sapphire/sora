@@ -1,0 +1,119 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Server-only secrets (password verifiers, pairing token hashes)
+    match /room_secrets/{roomId} {
+      allow read, write: if false;
+    }
+
+    // User profiles: owners can read and write their own profile
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Helper functions for room access
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function memberDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    function roomDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function isApprovedMember(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
+        && memberDoc(roomId).data.status == 'approved'
+        && (!roomDoc(roomId).data.isPasswordProtected || memberDoc(roomId).data.keyVersionVerified == roomDoc(roomId).data.keyVersion);
+    }
+
+    function isHost(roomId) {
+      return isApprovedMember(roomId) && memberDoc(roomId).data.role == 'host';
+    }
+
+    // Rooms metadata:
+    // - Public rooms can be queried/read by any signed-in user (including anonymous)
+    // - Private/personal rooms can be read by approved members or creator (for initial gate info, non-secret fields)
+    //   Note: clients need basic room metadata (name, isPasswordProtected, authSalt, encSalt, isE2EE, keyVersion, rules)
+    //   to render PasswordGateModal; secrets are isolated in room_secrets/{roomId}.
+    match /rooms/{roomId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create, delete: if false; // Managed via Admin SDK API routes
+      allow update: if isHost(roomId)
+        || (isApprovedMember(roomId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['watchParty']));
+
+      // Members subcollection
+      match /members/{uid} {
+        allow read: if isApprovedMember(roomId) || (isSignedIn() && request.auth.uid == uid);
+        allow create: if false; // Managed via /api/rooms/create and /api/rooms/join
+        allow update: if isHost(roomId)
+          || (isApprovedMember(roomId)
+              && request.auth.uid == uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'avatarType', 'avatarValue', 'accentColor', 'deviceLabel', 'lastSeenAt']));
+        allow delete: if isHost(roomId);
+      }
+
+      // Files subcollection
+      match /files/{fileId} {
+        allow read: if isApprovedMember(roomId);
+        allow create: if isApprovedMember(roomId)
+          && (!roomDoc(roomId).data.rules.viewOnly || isHost(roomId))
+          && (roomDoc(roomId).data.rules.allowUpload || isHost(roomId))
+          && request.resource.data.senderUid == request.auth.uid;
+        allow update: if isApprovedMember(roomId)
+          && (
+            // Reactions or pinning by approved members
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'pinned'])
+            || (resource.data.senderUid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uploadStatus', 'storageKey']))
+            || isHost(roomId)
+          );
+        allow delete: if isHost(roomId) || (isApprovedMember(roomId) && resource.data.senderUid == request.auth.uid);
+      }
+
+      // Bounties (file requests)
+      match /bounties/{bountyId} {
+        allow read: if isApprovedMember(roomId);
+        allow create: if isApprovedMember(roomId) && request.resource.data.requestedByUid == request.auth.uid;
+        allow update: if isApprovedMember(roomId);
+        allow delete: if isHost(roomId) || (isApprovedMember(roomId) && resource.data.requestedByUid == request.auth.uid);
+      }
+
+      // Scratchpad notes
+      match /scratchpad/{noteId} {
+        allow read: if isApprovedMember(roomId);
+        allow create: if isApprovedMember(roomId)
+          && (!roomDoc(roomId).data.rules.viewOnly || isHost(roomId))
+          && request.resource.data.authorUid == request.auth.uid;
+        allow update: if isApprovedMember(roomId)
+          && (isHost(roomId) || resource.data.authorUid == request.auth.uid || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned']));
+        allow delete: if isHost(roomId) || (isApprovedMember(roomId) && resource.data.authorUid == request.auth.uid);
+      }
+
+      // History timeline
+      match /history/{eventId} {
+        allow read: if isApprovedMember(roomId);
+        allow create: if isApprovedMember(roomId) && request.resource.data.actorUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      // Ephemeral WebRTC signaling & watch reactions
+      match /signals/{signalId} {
+        allow read: if isApprovedMember(roomId) && (resource.data.toUid == request.auth.uid || resource.data.toUid == '*' || resource.data.fromUid == request.auth.uid);
+        allow create: if isApprovedMember(roomId) && request.resource.data.fromUid == request.auth.uid;
+        allow delete: if isApprovedMember(roomId) && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid || resource.data.toUid == '*');
+      }
+    }
+  }
+}

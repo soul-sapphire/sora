@@ -1,0 +1,26 @@
+[
+  {
+    "AllowedOrigins": [
+      "http://localhost:3000",
+      "https://your-sora-app.vercel.app"
+    ],
+    "AllowedMethods": [
+      "GET",
+      "PUT",
+      "HEAD",
+      "DELETE"
+    ],
+    "AllowedHeaders": [
+      "Content-Type",
+      "Content-MD5",
+      "x-amz-*"
+    ],
+    "ExposeHeaders": [
+      "ETag",
+      "Content-Length",
+      "Accept-Ranges",
+      "Content-Range"
+    ],
+    "MaxAgeSeconds": 3600
+  }
+]
