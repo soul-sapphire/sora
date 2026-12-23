@@ -41,6 +41,7 @@ interface PeerSession {
   dc: RTCDataChannel | null;
   isLan: boolean;
   remoteUid: string;
+  pendingIceCandidates: RTCIceCandidateInit[];
 }
 
 export function buildIceServers(): RTCIceServer[] {
@@ -211,6 +212,7 @@ export class P2PManager {
       dc: null,
       isLan: false,
       remoteUid,
+      pendingIceCandidates: [],
     };
 
     pc.onicecandidate = (ev) => {
@@ -222,6 +224,16 @@ export class P2PManager {
     pc.onconnectionstatechange = async () => {
       if (pc.connectionState === "connected") {
         session.isLan = await inspectConnectionIsLan(pc);
+      } else if (pc.connectionState === "failed") {
+        for (const [tid, item] of this.pendingOutgoingFiles.entries()) {
+          if (item.targetUid === remoteUid) {
+            this.pendingOutgoingFiles.delete(tid);
+            this.callbacks.onError(
+              tid,
+              "WebRTC P2P connection failed (4G/firewall NAT). Put both devices on the same Wi-Fi, add a TURN server, or use Cloud Vault."
+            );
+          }
+        }
       }
     };
 
@@ -454,13 +466,25 @@ export class P2PManager {
 
     if (sig.type === "offer") {
       await session.pc.setRemoteDescription(new RTCSessionDescription(payload));
+      for (const cand of session.pendingIceCandidates) {
+        await session.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+      }
+      session.pendingIceCandidates = [];
       const answer = await session.pc.createAnswer();
       await session.pc.setLocalDescription(answer);
       await this.sendSignal(sig.fromUid, "answer", answer);
     } else if (sig.type === "answer") {
       await session.pc.setRemoteDescription(new RTCSessionDescription(payload));
+      for (const cand of session.pendingIceCandidates) {
+        await session.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+      }
+      session.pendingIceCandidates = [];
     } else if (sig.type === "ice") {
-      await session.pc.addIceCandidate(new RTCIceCandidate(payload));
+      if (session.pc.remoteDescription) {
+        await session.pc.addIceCandidate(new RTCIceCandidate(payload)).catch(() => {});
+      } else {
+        session.pendingIceCandidates.push(payload);
+      }
     }
   }
 }

@@ -328,8 +328,13 @@ function RoomPageInner() {
           roomCode: room.code,
         });
       },
-      onError: (_id, msg) => {
+      onError: (id, msg) => {
         updateActiveTransferTelemetry(room.code, profile.uid, null);
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === id ? { ...q, status: "failed", error: msg } : q
+          )
+        );
         notify({ title: "P2P Transfer", message: msg, variant: "warning" });
       },
       onWatchReaction: (emoji) => {
