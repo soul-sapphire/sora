@@ -19,7 +19,7 @@ export function LiveRadarBar({
   onSelectP2PTarget,
   selectedP2PTarget,
 }: LiveRadarBarProps) {
-  const activeTransfers = members.filter((m) => m.activeTransfer !== null);
+  const activeTransfers = members.filter((m) => Boolean(m.activeTransfer));
 
   return (
     <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6">
