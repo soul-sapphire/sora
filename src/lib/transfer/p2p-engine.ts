@@ -98,6 +98,7 @@ export async function inspectConnectionIsLan(
 export class P2PManager {
   private peers = new Map<string, PeerSession>();
   private unsubSignals: (() => void) | null = null;
+  private cachedIceServers: RTCIceServer[] | null = null;
   private pendingOutgoingFiles = new Map<
     string,
     { file: File; targetUid: string; onProgress: (p: P2PProgress) => void }
@@ -108,6 +109,7 @@ export class P2PManager {
     private roomCode: string,
     private myUid: string,
     private myName: string,
+    private getIdToken: () => Promise<string>,
     private callbacks: {
       onOffer: (offer: IncomingP2POffer) => void;
       onProgress: (progress: P2PProgress) => void;
@@ -116,6 +118,28 @@ export class P2PManager {
       onWatchReaction?: (emoji: string, fromUid: string) => void;
     }
   ) {}
+
+  private async resolveIceServers(): Promise<RTCIceServer[]> {
+    if (this.cachedIceServers) return this.cachedIceServers;
+    try {
+      const token = await this.getIdToken();
+      if (token) {
+        const res = await fetch("/api/turn/credentials", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+          if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            this.cachedIceServers = data.iceServers;
+            return data.iceServers;
+          }
+        }
+      }
+    } catch {
+      // Fallback to default STUN
+    }
+    return buildIceServers();
+  }
 
   start(): void {
     const db = getFirestoreDb();
@@ -200,13 +224,14 @@ export class P2PManager {
     await this.sendSignal(offer.fromUid, "p2p_file_decline", { transferId });
   }
 
-  private getOrCreatePeer(remoteUid: string): PeerSession {
+  private async getOrCreatePeer(remoteUid: string): Promise<PeerSession> {
     const existing = this.peers.get(remoteUid);
     if (existing && existing.pc.connectionState !== "closed") {
       return existing;
     }
 
-    const pc = new RTCPeerConnection({ iceServers: buildIceServers() });
+    const iceServers = await this.resolveIceServers();
+    const pc = new RTCPeerConnection({ iceServers });
     const session: PeerSession = {
       pc,
       dc: null,
@@ -439,7 +464,7 @@ export class P2PManager {
       const item = this.pendingOutgoingFiles.get(payload.transferId);
       if (!item) return;
 
-      const session = this.getOrCreatePeer(sig.fromUid);
+      const session = await this.getOrCreatePeer(sig.fromUid);
       const dc = session.pc.createDataChannel("sora-p2p", { ordered: true });
       dc.binaryType = "arraybuffer";
       session.dc = dc;
@@ -462,7 +487,7 @@ export class P2PManager {
       return;
     }
 
-    const session = this.getOrCreatePeer(sig.fromUid);
+    const session = await this.getOrCreatePeer(sig.fromUid);
 
     if (sig.type === "offer") {
       await session.pc.setRemoteDescription(new RTCSessionDescription(payload));

@@ -292,7 +292,7 @@ function RoomPageInner() {
       deviceLabel,
     });
 
-    const p2p = new P2PManager(room.code, profile.uid, profile.nickname, {
+    const p2p = new P2PManager(room.code, profile.uid, profile.nickname, getIdToken, {
       onOffer: (offer) => {
         notify({
           title: `Direct P2P from ${offer.fromName}`,
